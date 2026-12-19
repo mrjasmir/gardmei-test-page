@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Gardmei phone test</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-user-select: none; user-select: none; }
+  html, body { height: 100%; background: #0b1210; color: #fff; font-family: system-ui, -apple-system, Roboto, sans-serif; overscroll-behavior: none; touch-action: none; }
+  .screen { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; padding: 28px; text-align: center; }
+  .screen.on { display: flex; }
+  h1 { font-size: 28px; font-weight: 800; }
+  p { font-size: 18px; line-height: 1.45; color: #c9d6d2; margin-top: 14px; }
+  button { margin-top: 28px; font: inherit; font-size: 20px; font-weight: 700; color: #fff; background: #0a7d55; border: 0; border-radius: 16px; padding: 18px 28px; min-width: 240px; }
+  button.secondary { background: #2a3430; }
+  .row { display: flex; gap: 12px; }
+  #color { cursor: none; }
+  #grid { position: fixed; inset: 0; display: grid; }
+  #grid div { border: 1px solid #1f2a26; }
+  #grid div.hit { background: #19c37d; }
+  #gridHint { position: fixed; left: 0; right: 0; bottom: 18px; font-size: 16px; color: #fff; pointer-events: none; text-shadow: 0 1px 4px #000; }
+  #meter { width: 80%; height: 18px; background: #1f2a26; border-radius: 9px; margin-top: 22px; overflow: hidden; }
+  #meter i { display: block; height: 100%; width: 0; background: #19c37d; }
+  #result { background: #fff; color: #000; justify-content: flex-start; padding-top: 40px; }
+  #result h1 { font-family: "Courier New", monospace; font-size: 30px; letter-spacing: 1px; }
+  #result pre { font-family: "Courier New", monospace; font-size: 26px; font-weight: 700; line-height: 1.5; text-align: left; margin-top: 22px; }
+  #result p { color: #333; font-size: 16px; }
+</style>
+</head>
+<body>
+<!--
+  Runs on the SELLER's phone. Nothing is installed and nothing is sent
+  anywhere: the final screen shows the results as large text, which the
+  shop's Gardmei app reads with its camera. The session code ties the
+  result to the check that showed the QR code.
+-->
+<section class="screen on" id="intro">
+  <h1>Gardmei phone test</h1>
+  <p>The shop is checking this phone. It takes about 2 minutes: screen colours, touch, speaker, microphone and sensors.</p>
+  <p id="sessionLine"></p>
+  <button id="start">Start test</button>
+</section>
+
+<section class="screen" id="color"></section>
+
+<section class="screen" id="touch">
+  <div id="grid"></div>
+  <div id="gridHint">Slide your finger over every square</div>
+</section>
+
+<section class="screen" id="speaker">
+  <h1>Speaker</h1>
+  <p>A tone will play. Did you hear it clearly?</p>
+  <button id="play" class="secondary">Play tone</button>
+  <div class="row"><button id="heardYes">Yes, clear</button><button id="heardNo" class="secondary">No / distorted</button></div>
+</section>
+
+<section class="screen" id="mic">
+  <h1>Microphone</h1>
+  <p>Tap the button and say "Gardmei" out loud.</p>
+  <div id="meter"><i id="level"></i></div>
+  <button id="micBtn">Start listening</button>
+</section>
+
+<section class="screen" id="sensors">
+  <h1>Motion sensor</h1>
+  <p>Tilt the phone gently from side to side.</p>
+  <button id="sensorBtn">Start</button>
+</section>
+
+<section class="screen" id="result">
+  <h1>GARDMEI TEST RESULT</h1>
+  <pre id="resultText"></pre>
+  <p>Show this screen to the shop's camera.</p>
+</section>
+
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const session = (params.get('s') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'NONE';
+  document.getElementById('sessionLine').textContent = 'Session ' + session;
+
+  const R = { colors: 0, touch: 0, speaker: null, mic: null, vibration: null, motion: null };
+  const show = id => {
+    document.querySelectorAll('.screen').forEach(s => s.classList.remove('on'));
+    document.getElementById(id).classList.add('on');
+  };
+
+  async function fullscreen() {
+    const el = document.documentElement;
+    try { if (el.requestFullscreen) await el.requestFullscreen(); } catch (_) {}
+  }
+
+  // 1. Colours: each fills the screen so the shop can spot dead pixels,
+  // lines, tint or burn-in.
+  async function colours() {
+    const el = document.getElementById('color');
+    show('color');
+    for (const c of ['#ff0000', '#00ff00', '#0000ff', '#ffffff', '#000000', '#808080']) {
+      el.style.background = c;
+      await new Promise(r => setTimeout(r, 1800));
+      R.colors++;
+    }
+  }
+
+  // 2. Touch grid: every cell must be crossed.
+  function touch() {
+    return new Promise(resolve => {
+      show('touch');
+      const grid = document.getElementById('grid');
+      const cols = 6, rows = 12;
+      grid.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+      grid.style.gridTemplateRows = `repeat(${rows}, 1fr)`;
+      grid.innerHTML = '';
+      const cells = [];
+      for (let i = 0; i < cols * rows; i++) { const d = document.createElement('div'); grid.appendChild(d); cells.push(d); }
+      let hits = 0, idle;
+      const finish = () => {
+        R.touch = Math.round(hits * 100 / cells.length);
+        grid.removeEventListener('touchmove', onMove);
+        grid.removeEventListener('touchstart', onMove);
+        resolve();
+      };
+      const onMove = e => {
+        e.preventDefault();
+        for (const t of e.touches) {
+          const el = document.elementFromPoint(t.clientX, t.clientY);
+          if (el && el.parentNode === grid && !el.classList.contains('hit')) { el.classList.add('hit'); hits++; }
+        }
+        clearTimeout(idle);
+        if (hits === cells.length) return finish();
+        idle = setTimeout(finish, 8000); // dead zones: stop after 8 s idle
+      };
+      grid.addEventListener('touchstart', onMove, { passive: false });
+      grid.addEventListener('touchmove', onMove, { passive: false });
+    });
+  }
+
+  // 3. Speaker: tone, seller confirms.
+  function speaker() {
+    return new Promise(resolve => {
+      show('speaker');
+      document.getElementById('play').onclick = () => {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        [440, 660, 880].forEach((f, i) => {
+          const o = ctx.createOscillator(), g = ctx.createGain();
+          o.frequency.value = f; o.connect(g); g.connect(ctx.destination);
+          g.gain.setValueAtTime(0.4, ctx.currentTime + i * 0.5);
+          g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.5 + 0.45);
+          o.start(ctx.currentTime + i * 0.5); o.stop(ctx.currentTime + i * 0.5 + 0.5);
+        });
+        if (navigator.vibrate) { R.vibration = navigator.vibrate([300, 150, 300]); }
+      };
+      document.getElementById('heardYes').onclick = () => { R.speaker = true; resolve(); };
+      document.getElementById('heardNo').onclick = () => { R.speaker = false; resolve(); };
+    });
+  }
+
+  // 4. Microphone: peak level over 3 s must clear a threshold.
+  function mic() {
+    return new Promise(resolve => {
+      show('mic');
+      document.getElementById('micBtn').onclick = async () => {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const ctx = new (window.AudioContext || window.webkitAudioContext)();
+          const an = ctx.createAnalyser(); an.fftSize = 1024;
+          ctx.createMediaStreamSource(stream).connect(an);
+          const buf = new Uint8Array(an.fftSize); let peak = 0; const t0 = Date.now();
+          const tick = () => {
+            an.getByteTimeDomainData(buf);
+            for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
+            document.getElementById('level').style.width = Math.min(100, peak * 1.6) + '%';
+            if (Date.now() - t0 < 3000) requestAnimationFrame(tick);
+            else { stream.getTracks().forEach(t => t.stop()); R.mic = peak > 25; resolve(); }
+          };
+          tick();
+        } catch (_) { R.mic = false; resolve(); }
+      };
+    });
+  }
+
+  // 5. Motion sensor: any real accelerometer events while tilting.
+  function sensors() {
+    return new Promise(resolve => {
+      show('sensors');
+      document.getElementById('sensorBtn').onclick = async () => {
+        try {
+          if (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) {
+            await DeviceMotionEvent.requestPermission();
+          }
+        } catch (_) {}
+        let moved = false;
+        const on = e => {
+          const a = e.accelerationIncludingGravity;
+          if (a && (Math.abs(a.x || 0) > 2 || Math.abs(a.y || 0) > 2)) moved = true;
+        };
+        window.addEventListener('devicemotion', on);
+        setTimeout(() => { window.removeEventListener('devicemotion', on); R.motion = moved; resolve(); }, 4000);
+      };
+    });
+  }
+
+  const yn = v => v === null ? 'N/A' : (v ? 'PASS' : 'FAIL');
+  function result() {
+    const lines = [
+      'SESSION ' + session,
+      'COLORS ' + R.colors + '/6',
+      'TOUCH ' + R.touch + '%',
+      'SPEAKER ' + yn(R.speaker),
+      'MIC ' + yn(R.mic),
+      'VIBRATION ' + yn(R.vibration),
+      'MOTION ' + yn(R.motion),
+    ];
+    // Check number so a half-read screen is never accepted.
+    const body = lines.join('|');
+    let sum = 0; for (const ch of body) sum = (sum * 31 + ch.charCodeAt(0)) % 9973;
+    lines.push('CHECK ' + String(sum).padStart(4, '0'));
+    document.getElementById('resultText').textContent = lines.join('\n');
+    show('result');
+  }
+
+  document.getElementById('start').onclick = async () => {
+    await fullscreen();
+    await colours();
+    await touch();
+    await speaker();
+    await mic();
+    await sensors();
+    result();
+  };
+})();
+</script>
+</body>
+</html>
